@@ -1,0 +1,322 @@
+-- swazy_trainer.lua
+-- Single-file Swazy Dev Trainer (LocalScript content)
+-- Visual-only trainer: local JumpPower, trail, catch-zone visualizer, and prediction marker.
+-- Intended to run as a LocalScript (in PlayerGui / StarterPlayerScripts) on the client.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then return end -- guard: only run as LocalScript
+
+local JUMP_MIN, JUMP_MAX = 0, 50
+local DEFAULT_JUMP = 50
+local SIM_DT, MAX_STEPS = 0.04, 500
+local PREDICT_SHOW_HEIGHT_OFFSET = 0.5
+
+-- Utility: safe pcall for setting humanoid
+local function safeSetJump(humanoid, v)
+    if not humanoid then return end
+    pcall(function() humanoid.JumpPower = v end)
+end
+
+-- create simple GUI
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local sg = Instance.new("ScreenGui"); sg.Name = "SwazyDevTrainerGUI"; sg.ResetOnSpawn = false; sg.Parent = PlayerGui
+
+local frame = Instance.new("Frame", sg)
+frame.Name = "Main"
+frame.Size = UDim2.new(0, 320, 0, 208)
+frame.Position = UDim2.new(0.06, 0, 0.18, 0)
+frame.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+frame.BorderSizePixel = 0
+frame.Active = true
+
+local title = Instance.new("TextLabel", frame)
+title.Size = UDim2.new(1, 0, 0, 28)
+title.BackgroundTransparency = 1
+title.Text = "Made by Swazy - Dev Trainer"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.SourceSansBold
+title.TextSize = 16
+
+local toggle = Instance.new("TextButton", frame)
+toggle.Size = UDim2.new(0, 90, 0, 24)
+toggle.Position = UDim2.new(1, -98, 0, 2)
+toggle.Text = "Close"
+toggle.Font = Enum.Font.SourceSans
+toggle.TextSize = 14
+
+local function setOpen(o)
+    frame.Visible = o
+    toggle.Text = o and "Close" or "Open"
+end
+
+toggle.MouseButton1Click:Connect(function() setOpen(not frame.Visible) end)
+
+-- Make the main frame draggable
+do
+    local dragging, startPos, dragStart = false, nil, nil
+    frame.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            dragStart = i.Position
+            startPos = frame.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = i.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+-- Jump slider UI
+local lbl = Instance.new("TextLabel", frame)
+lbl.Size = UDim2.new(0, 180, 0, 18)
+lbl.Position = UDim2.new(0, 8, 0, 36)
+lbl.BackgroundTransparency = 1
+lbl.Text = "Jump Power (local):"
+lbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+lbl.Font = Enum.Font.SourceSans
+lbl.TextSize = 14
+lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+local sliderF = Instance.new("Frame", frame)
+sliderF.Size = UDim2.new(1, -20, 0, 24)
+sliderF.Position = UDim2.new(0, 8, 0, 58)
+sliderF.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+
+local fill = Instance.new("Frame", sliderF)
+fill.Size = UDim2.new(0.8, 0, 1, 0)
+fill.BackgroundColor3 = Color3.fromRGB(100, 120, 255)
+
+local knob = Instance.new("TextButton", sliderF)
+knob.Size = UDim2.new(0, 14, 1, 0)
+knob.Position = UDim2.new(0.8, -14, 0, 0)
+knob.Text = ""
+knob.AutoButtonColor = false
+
+local valLbl = Instance.new("TextLabel", sliderF)
+valLbl.Size = UDim2.new(0, 50, 1, 0)
+valLbl.Position = UDim2.new(1, 6, 0, 0)
+valLbl.BackgroundTransparency = 1
+valLbl.TextColor3 = Color3.new(1, 1, 1)
+valLbl.Font = Enum.Font.SourceSansBold
+valLbl.TextSize = 14
+
+local function setJump(norm)
+    norm = math.clamp(norm, 0, 1)
+    local v = math.floor((JUMP_MAX - JUMP_MIN) * norm + JUMP_MIN + 0.5)
+    valLbl.Text = tostring(v)
+    local char = LocalPlayer.Character
+    if char then
+        local h = char:FindFirstChildOfClass("Humanoid")
+        safeSetJump(h, v)
+    end
+    knob.Position = UDim2.new(norm, -14, 0, 0)
+    fill.Size = UDim2.new(norm, 0, 1, 0)
+end
+
+setJump(DEFAULT_JUMP / JUMP_MAX)
+
+-- knob drag
+do
+    local dragging = false
+    knob.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local absX = i.Position.X
+            local left = sliderF.AbsolutePosition.X
+            local rel = (absX - left) / sliderF.AbsoluteSize.X
+            setJump(rel)
+        end
+    end)
+end
+
+LocalPlayer.CharacterAdded:Connect(function(c)
+    local h = c:WaitForChild("Humanoid", 5)
+    if h then safeSetJump(h, tonumber(valLbl.Text) or DEFAULT_JUMP) end
+end)
+
+-- Catch zone visualizer
+local rLbl = Instance.new("TextLabel", frame)
+rLbl.Size = UDim2.new(0, 160, 0, 16)
+rLbl.Position = UDim2.new(0, 8, 0, 92)
+rLbl.BackgroundTransparency = 1
+rLbl.Text = "Catch Zone: Normal (8)"
+rLbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+rLbl.Font = Enum.Font.SourceSans
+rLbl.TextSize = 14
+rLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+local radii = { legit = 4, normal = 8, league = 12, blatant = 18 }
+local radius = radii.normal
+
+local function mkBtn(text, x)
+    local b = Instance.new("TextButton", frame)
+    b.Size = UDim2.new(0, 68, 0, 20)
+    b.Position = UDim2.new(0, x, 0, 112)
+    b.Text = text
+    b.Font = Enum.Font.SourceSans
+    b.TextSize = 14
+    b.MouseButton1Click:Connect(function()
+        local key = string.lower(text)
+        if radii[key] then
+            radius = radii[key]
+            rLbl.Text = "Catch Zone: " .. text .. " (" .. radius .. ")"
+        end
+    end)
+end
+
+mkBtn("Legit", 8)
+mkBtn("Normal", 84)
+mkBtn("League", 160)
+mkBtn("Blatant", 236)
+
+-- Cylinder part as visualizer (ground circle around player)
+local zone = Instance.new("Part", Workspace)
+zone.Name = "SwazyCatchZone"
+zone.Size = Vector3.new(2, 0.2, 2)
+zone.Anchored = true
+zone.CanCollide = false
+zone.Transparency = 0.65
+zone.Material = Enum.Material.Neon
+local mesh = Instance.new("SpecialMesh", zone)
+mesh.MeshType = Enum.MeshType.Cylinder
+
+RunService.RenderStepped:Connect(function()
+    local c = LocalPlayer.Character
+    if c and c.PrimaryPart then
+        local p = c.PrimaryPart.Position
+        zone.Position = Vector3.new(p.X, p.Y - 3, p.Z)
+        zone.Size = Vector3.new(radius * 2, 0.2, radius * 2)
+        mesh.Scale = Vector3.new(radius, 1, radius)
+    end
+end)
+
+-- Ball detection: tries to find a ball named "Ball" or "Football"
+local function findBall()
+    local names = { "Ball", "Football", "ball", "football" }
+    for _, n in ipairs(names) do
+        local obj = Workspace:FindFirstChild(n, true)
+        if obj and obj:IsA("BasePart") then return obj end
+    end
+    for _, v in ipairs(Workspace:GetDescendants()) do
+        if v:IsA("BasePart") and string.find(string.lower(v.Name), "ball") then
+            return v
+        end
+    end
+    return nil
+end
+
+-- Ball cosmetic trail: local-only ParticleEmitter on the ball (visual-only)
+local currentBall = findBall()
+local particleEmitter
+
+local function attachTrailToBall(ball)
+    if not ball then return end
+    if particleEmitter then
+        particleEmitter:Destroy()
+        particleEmitter = nil
+    end
+    if not ball:FindFirstChild("SwazyTrailAttach") then
+        local att = Instance.new("Attachment")
+        att.Name = "SwazyTrailAttach"
+        att.Parent = ball
+    end
+    local att = ball:FindFirstChild("SwazyTrailAttach")
+    particleEmitter = Instance.new("ParticleEmitter")
+    particleEmitter.Name = "SwazyTrail"
+    particleEmitter.Rate = 50
+    particleEmitter.Lifetime = NumberRange.new(0.3, 0.6)
+    particleEmitter.Speed = NumberRange.new(0, 0)
+    particleEmitter.SpreadAngle = Vector2.new(0, 0)
+    particleEmitter.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.6), NumberSequenceKeypoint.new(1, 0.2) })
+    particleEmitter.Color = ColorSequence.new(Color3.fromRGB(100, 180, 255))
+    particleEmitter.Parent = att
+end
+
+-- Prediction marker
+local predictMarker = Instance.new("Part", Workspace)
+predictMarker.Name = "SwazyPredict"
+predictMarker.Size = Vector3.new(1, 0.2, 1)
+predictMarker.Anchored = true
+predictMarker.CanCollide = false
+predictMarker.Material = Enum.Material.Neon
+predictMarker.Color = Color3.fromRGB(255, 150, 50)
+
+local function simulateTrajectory(startPos, startVel)
+    local g = Vector3.new(0, -Workspace.Gravity, 0)
+    local pos = startPos
+    local vel = startVel
+    for step = 1, MAX_STEPS do
+        local dt = SIM_DT
+        local nextVel = vel + g * dt
+        local nextPos = pos + (vel + nextVel) * 0.5 * dt
+        local ray = Ray.new(pos, (nextPos - pos))
+        local hit, hitPos = Workspace:FindPartOnRayWithIgnoreList(ray, { LocalPlayer.Character or {} })
+        if hit then
+            return hitPos
+        end
+        if nextPos.Y < -500 then
+            return nextPos
+        end
+        pos = nextPos
+        vel = nextVel
+    end
+    return pos
+end
+
+-- update loop: keep track of ball and update trail + prediction
+RunService.Heartbeat:Connect(function()
+    if not currentBall or not currentBall.Parent then
+        currentBall = findBall()
+        if currentBall then attachTrailToBall(currentBall) end
+    end
+    if currentBall and currentBall:IsA("BasePart") then
+        local vel = currentBall.Velocity
+        local startPos = currentBall.Position
+        local landing = simulateTrajectory(startPos, vel)
+        if landing and predictMarker then
+            predictMarker.Position = Vector3.new(landing.X, landing.Y + PREDICT_SHOW_HEIGHT_OFFSET, landing.Z)
+        end
+    else
+        if predictMarker then predictMarker.Position = Vector3.new(0, -9999, 0) end
+    end
+end)
+
+if currentBall then attachTrailToBall(currentBall) end
+
+local infoLbl = Instance.new("TextLabel", frame)
+infoLbl.Size = UDim2.new(1, -20, 0, 36)
+infoLbl.Position = UDim2.new(0, 10, 0, 164)
+infoLbl.BackgroundTransparency = 1
+infoLbl.TextColor3 = Color3.fromRGB(180, 180, 180)
+infoLbl.Font = Enum.Font.SourceSans
+infoLbl.TextSize = 12
+infoLbl.Text = "NOTE: Visual-only trainer. JumpPower affects only your local character for testing. No hitbox/server changes."
+infoLbl.TextWrapped = true
+infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+-- cleanup on character removed (keep things tidy)
+LocalPlayer.CharacterRemoving:Connect(function()
+    -- hide visual markers if you like; we leave the parts in Workspace since they are visual aids
+end)
+
+print("[SwazyDevTrainer] Loaded (visual-only).")
